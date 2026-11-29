@@ -1,0 +1,8 @@
+{
+  "name": "hub3",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@cloudflare/puppeteer": "^1.0.6"
+  }
+}
