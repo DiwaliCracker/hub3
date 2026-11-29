@@ -1,8 +1,12 @@
 {
   "name": "hub3",
   "version": "1.0.0",
-  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
   "dependencies": {
-    "@cloudflare/puppeteer": "^1.0.6"
+    "cheerio": "^1.0.0",
+    "express": "^4.21.1"
   }
 }
