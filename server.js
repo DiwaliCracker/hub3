@@ -67,7 +67,7 @@ function parseDirectServers(html) {
 
     if (href.includes("pixeldrain")) {
       const directUrl = href.includes("/u/")
-        ? `https://pixeldrain.com/api/file/${href.split("/u/").pop()}`
+        ? `https://cdn.pixeldrain.eu.cc/${href.split("/u/").pop()}`
         : href;
       item = { label: "PixelDrain", url: directUrl };
     } else if (
