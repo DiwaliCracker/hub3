@@ -53,19 +53,94 @@ async function fetchHtml(url, referer = "", cookie = "") {
   };
 }
 
-function getPixeldrainProxyUrl(rawHref) {
-  try {
-    const cleanedHref = rawHref.replace(/([^:]\/)\/+/g, "$1");
-    const parsed = new URL(cleanedHref);
-    const uMatch = parsed.pathname.match(/\/u\/([A-Za-z0-9_-]+)/);
-    const apiMatch = parsed.pathname.match(/\/api\/file\/([A-Za-z0-9_-]+)/);
-    const queryId = parsed.searchParams.get("id");
-    const fileId = (uMatch && uMatch[1]) || (apiMatch && apiMatch[1]) || queryId;
+function normalizePixeldrainUrl(rawUrl) {
+  if (!rawUrl) return null;
+  const cleaned = rawUrl
+    .trim()
+    .replace(/\\+/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/([^:]\/)\/+/g, "$1");
 
-    if (fileId && fileId.toLowerCase() !== "negn6f") {
-      return `https://cdn.pixeldrain.eu.cc/${fileId}`;
+  const match = cleaned.match(
+    /https?:\/\/(?:[a-z0-9-]+\.)*pixeldrain\.[a-z.]+\/(?:u|api\/file)\/([A-Za-z0-9_-]+)/i
+  );
+
+  if (match && match[1] && match[1].toLowerCase() !== "negn6f") {
+    const hostMatch = cleaned.match(/https?:\/\/(?:[a-z0-9-]+\.)*pixeldrain\.[a-z.]+/i);
+    const baseHost = hostMatch ? hostMatch[0] : "https://pixeldrain.dev";
+    return `${baseHost}/u/${match[1]}`;
+  }
+
+  return null;
+}
+
+function findPixeldrainInHtml(html, baseUrl = "") {
+  const $ = cheerio.load(html);
+  const candidateUrls = [];
+  const subpages = [];
+
+  $("*").each((_, el) => {
+    const attrs = ["href", "data-href", "data-url", "data-link", "src", "value"];
+    for (const attr of attrs) {
+      const val = ($(el).attr(attr) || "").trim();
+      if (!val || val.startsWith("#") || val.startsWith("javascript:")) continue;
+
+      let resolved = val;
+      if (baseUrl && val.startsWith("/")) {
+        try {
+          resolved = new URL(val, baseUrl).toString();
+        } catch (_) {}
+      }
+
+      const normalized = normalizePixeldrainUrl(resolved);
+      if (normalized) {
+        candidateUrls.push(normalized);
+      } else if (/pixeldrain/i.test(resolved)) {
+        subpages.push(resolved);
+      }
     }
-  } catch (_) {}
+  });
+
+  if (candidateUrls.length > 0) {
+    return { directUrl: candidateUrls[0], subpages };
+  }
+
+  const regexMatches = html.match(
+    /https?:\/\/(?:[a-z0-9-]+\.)*pixeldrain\.[a-z.]+\/(?:u|api\/file)\/[A-Za-z0-9_-]+/gi
+  );
+
+  if (regexMatches) {
+    for (const rawMatch of regexMatches) {
+      const normalized = normalizePixeldrainUrl(rawMatch);
+      if (normalized) {
+        return { directUrl: normalized, subpages };
+      }
+    }
+  }
+
+  return { directUrl: null, subpages };
+}
+
+async function resolvePixeldrainUrl(html, pageUrl, cookie) {
+  const initial = findPixeldrainInHtml(html, pageUrl);
+  if (initial.directUrl) {
+    return initial.directUrl;
+  }
+
+  for (const subUrl of initial.subpages.slice(0, 3)) {
+    try {
+      const subPage = await fetchHtml(subUrl, pageUrl, cookie);
+      if (!subPage.ok) continue;
+      const found = findPixeldrainInHtml(subPage.html, subPage.finalUrl);
+      if (found.directUrl) {
+        return found.directUrl;
+      }
+      const finalNormalized = normalizePixeldrainUrl(subPage.finalUrl);
+      if (finalNormalized) {
+        return finalNormalized;
+      }
+    } catch (_) {}
+  }
 
   return null;
 }
@@ -83,9 +158,9 @@ function parseDirectServers(html) {
     let item = null;
 
     if (href.includes("pixeldrain")) {
-      const proxyUrl = getPixeldrainProxyUrl(href);
-      if (proxyUrl) {
-        item = { label: "PixelDrain", url: proxyUrl };
+      const pdUrl = normalizePixeldrainUrl(href) || href;
+      if (!/\/(?:u|api\/file)\/negn6f(?:$|[/?#])/i.test(pdUrl)) {
+        item = { label: "PixelDrain", url: pdUrl };
       }
     } else if (
       href.includes("r2.dev") ||
@@ -178,6 +253,19 @@ app.get("/", async (req, res) => {
     }
 
     const servers = parseDirectServers(secondPage.html);
+    const hasPixeldrain = servers.some((s) => s.label === "PixelDrain");
+
+    if (!hasPixeldrain) {
+      const recoveredPixeldrain = await resolvePixeldrainUrl(
+        secondPage.html,
+        secondPage.finalUrl,
+        secondPage.cookie
+      );
+      if (recoveredPixeldrain && !servers.some((s) => s.url === recoveredPixeldrain)) {
+        servers.push({ label: "PixelDrain", url: recoveredPixeldrain });
+      }
+    }
+
     if (!servers.length) {
       return res.status(404).json({
         success: false,
