@@ -258,7 +258,7 @@ async function parseDirectServers(html, pageUrl = "", cookie = "") {
       }
     } else if (href.includes("googleusercontent.com")) {
       const cleanGoogleUrl = extractGoogleUserContentUrl(href) || href;
-      item = { label: `Link ${linkCounter++}`, url: cleanGoogleUrl };
+      item = { label: "No Seek", url: cleanGoogleUrl };
     } else if (
       href.includes("r2.dev") ||
       href.includes("cloudflarestorage.com") ||
