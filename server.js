@@ -53,6 +53,22 @@ async function fetchHtml(url, referer = "", cookie = "") {
   };
 }
 
+function getPixeldrainDirectUrl(rawHref) {
+  try {
+    const parsed = new URL(rawHref);
+    const uMatch = parsed.pathname.match(/\/u\/([A-Za-z0-9]+)/);
+    const apiMatch = parsed.pathname.match(/\/api\/file\/([A-Za-z0-9]+)/);
+    const queryId = parsed.searchParams.get("id");
+    const fileId = (uMatch && uMatch[1]) || (apiMatch && apiMatch[1]) || queryId;
+
+    if (fileId && fileId.length >= 7 && fileId.toLowerCase() !== "negn6f") {
+      return `https://cdn.pixeldrain.com/api/file/${fileId}`;
+    }
+  } catch (_) {}
+
+  return null;
+}
+
 function parseDirectServers(html) {
   const $ = cheerio.load(html);
   const servers = [];
@@ -66,10 +82,10 @@ function parseDirectServers(html) {
     let item = null;
 
     if (href.includes("pixeldrain")) {
-      const directUrl = href.includes("/u/")
-        ? `https://cdn.pixeldrain.eu.cc/${href.split("/u/").pop()}`
-        : href;
-      item = { label: "PixelDrain", url: directUrl };
+      const directUrl = getPixeldrainDirectUrl(href);
+      if (directUrl) {
+        item = { label: "PixelDrain", url: directUrl };
+      }
     } else if (
       href.includes("r2.dev") ||
       href.includes("cloudflarestorage.com") ||
