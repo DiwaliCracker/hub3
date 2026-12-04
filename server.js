@@ -53,8 +53,41 @@ async function fetchHtml(url, referer = "", cookie = "") {
   };
 }
 
-function normalizePixeldrainUrl(rawUrl) {
+function extractGoogleUserContentUrl(rawUrl) {
   if (!rawUrl) return null;
+
+  const cleaned = rawUrl
+    .trim()
+    .replace(/\\+/g, "")
+    .replace(/&amp;/g, "&");
+
+  try {
+    const parsed = new URL(cleaned);
+    const wrapped = parsed.searchParams.get("link");
+    if (wrapped) {
+      const decoded = decodeURIComponent(wrapped);
+      if (decoded.includes("googleusercontent.com")) {
+        return decoded;
+      }
+    }
+    if (parsed.hostname.includes("googleusercontent.com")) {
+      return parsed.toString();
+    }
+  } catch (_) {}
+
+  const directMatch = cleaned.match(
+    /https?:\/\/[a-z0-9.-]*googleusercontent\.com\/[^\s"'<>\\]+/i
+  );
+  if (directMatch) {
+    return directMatch[0];
+  }
+
+  return null;
+}
+
+function formatPixeldrainDisplayUrl(rawUrl) {
+  if (!rawUrl) return null;
+
   const cleaned = rawUrl
     .trim()
     .replace(/\\+/g, "")
@@ -66,9 +99,7 @@ function normalizePixeldrainUrl(rawUrl) {
   );
 
   if (match && match[1] && match[1].toLowerCase() !== "negn6f") {
-    const hostMatch = cleaned.match(/https?:\/\/(?:[a-z0-9-]+\.)*pixeldrain\.[a-z.]+/i);
-    const baseHost = hostMatch ? hostMatch[0] : "https://pixeldrain.dev";
-    return `${baseHost}/u/${match[1]}`;
+    return `https://cdn.pixeldrain.eu.cc/${match[1]}`;
   }
 
   return null;
@@ -92,9 +123,9 @@ function findPixeldrainInHtml(html, baseUrl = "") {
         } catch (_) {}
       }
 
-      const normalized = normalizePixeldrainUrl(resolved);
-      if (normalized) {
-        candidateUrls.push(normalized);
+      const formatted = formatPixeldrainDisplayUrl(resolved);
+      if (formatted) {
+        candidateUrls.push(formatted);
       } else if (/pixeldrain/i.test(resolved)) {
         subpages.push(resolved);
       }
@@ -111,9 +142,9 @@ function findPixeldrainInHtml(html, baseUrl = "") {
 
   if (regexMatches) {
     for (const rawMatch of regexMatches) {
-      const normalized = normalizePixeldrainUrl(rawMatch);
-      if (normalized) {
-        return { directUrl: normalized, subpages };
+      const formatted = formatPixeldrainDisplayUrl(rawMatch);
+      if (formatted) {
+        return { directUrl: formatted, subpages };
       }
     }
   }
@@ -135,9 +166,9 @@ async function resolvePixeldrainUrl(html, pageUrl, cookie) {
       if (found.directUrl) {
         return found.directUrl;
       }
-      const finalNormalized = normalizePixeldrainUrl(subPage.finalUrl);
-      if (finalNormalized) {
-        return finalNormalized;
+      const finalFormatted = formatPixeldrainDisplayUrl(subPage.finalUrl);
+      if (finalFormatted) {
+        return finalFormatted;
       }
     } catch (_) {}
   }
@@ -145,28 +176,93 @@ async function resolvePixeldrainUrl(html, pageUrl, cookie) {
   return null;
 }
 
-function parseDirectServers(html) {
+async function resolveRedirectGoogleUrl(redirectUrl, referer = "", cookie = "") {
+  const immediate = extractGoogleUserContentUrl(redirectUrl);
+  if (immediate) return immediate;
+
+  try {
+    const res = await fetch(redirectUrl, {
+      headers: {
+        ...DEFAULT_HEADERS,
+        ...(referer ? { Referer: referer } : {}),
+        ...(cookie ? { Cookie: cookie } : {})
+      },
+      redirect: "follow"
+    });
+
+    const fromFinalUrl = extractGoogleUserContentUrl(res.url);
+    if (fromFinalUrl) return fromFinalUrl;
+
+    const locationHeader = res.headers.get("location");
+    const fromLocation = extractGoogleUserContentUrl(locationHeader);
+    if (fromLocation) return fromLocation;
+
+    const html = await res.text();
+    const fromHtml = extractGoogleUserContentUrl(html);
+    if (fromHtml) return fromHtml;
+
+    const $ = cheerio.load(html);
+    let foundFromDom = null;
+    $("*").each((_, el) => {
+      if (foundFromDom) return;
+      const attrs = ["href", "data-href", "data-url", "data-link", "src", "value"];
+      for (const attr of attrs) {
+        const val = ($(el).attr(attr) || "").trim();
+        const extracted = extractGoogleUserContentUrl(val);
+        if (extracted) {
+          foundFromDom = extracted;
+          break;
+        }
+      }
+    });
+
+    return foundFromDom;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function parseDirectServers(html, pageUrl = "", cookie = "") {
   const $ = cheerio.load(html);
   const servers = [];
   const seen = new Set();
   let linkCounter = 1;
 
+  const rawEntries = [];
   $("a[href]").each((_, el) => {
     const href = ($(el).attr("href") || "").trim();
     if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
 
+    let resolvedHref = href;
+    if (pageUrl && href.startsWith("/")) {
+      try {
+        resolvedHref = new URL(href, pageUrl).toString();
+      } catch (_) {}
+    }
+
+    rawEntries.push(resolvedHref);
+  });
+
+  for (const href of rawEntries) {
     let item = null;
 
     if (href.includes("pixeldrain")) {
-      const pdUrl = normalizePixeldrainUrl(href) || href;
-      if (!/\/(?:u|api\/file)\/negn6f(?:$|[/?#])/i.test(pdUrl)) {
+      const pdUrl = formatPixeldrainDisplayUrl(href);
+      if (pdUrl) {
         item = { label: "PixelDrain", url: pdUrl };
       }
+    } else if (href.includes("pixel.hubcloud") || href.includes("dl.php")) {
+      const resolvedGoogleUrl = await resolveRedirectGoogleUrl(href, pageUrl, cookie);
+      if (resolvedGoogleUrl) {
+        item = { label: `Link ${linkCounter++}`, url: resolvedGoogleUrl };
+      }
+    } else if (href.includes("googleusercontent.com")) {
+      const cleanGoogleUrl = extractGoogleUserContentUrl(href) || href;
+      item = { label: `Link ${linkCounter++}`, url: cleanGoogleUrl };
     } else if (
       href.includes("r2.dev") ||
       href.includes("cloudflarestorage.com") ||
       href.includes("workers.dev") ||
-      href.includes("googleusercontent.com") ||
       href.includes("hubcloud.php") ||
       /\.(mkv|mp4|avi|mov|zip|m3u8)(\?|$)/i.test(href)
     ) {
@@ -177,7 +273,7 @@ function parseDirectServers(html) {
       seen.add(item.url);
       servers.push(item);
     }
-  });
+  }
 
   return servers;
 }
@@ -252,7 +348,11 @@ app.get("/", async (req, res) => {
       });
     }
 
-    const servers = parseDirectServers(secondPage.html);
+    const servers = await parseDirectServers(
+      secondPage.html,
+      secondPage.finalUrl,
+      secondPage.cookie
+    );
     const hasPixeldrain = servers.some((s) => s.label === "PixelDrain");
 
     if (!hasPixeldrain) {
