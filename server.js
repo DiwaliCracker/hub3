@@ -254,7 +254,7 @@ async function parseDirectServers(html, pageUrl = "", cookie = "") {
     } else if (href.includes("pixel.hubcloud") || href.includes("dl.php")) {
       const resolvedGoogleUrl = await resolveRedirectGoogleUrl(href, pageUrl, cookie);
       if (resolvedGoogleUrl) {
-        item = { label: `Link ${linkCounter++}`, url: resolvedGoogleUrl };
+        item = { label: "No Seek", url: resolvedGoogleUrl };
       }
     } else if (href.includes("googleusercontent.com")) {
       const cleanGoogleUrl = extractGoogleUserContentUrl(href) || href;
