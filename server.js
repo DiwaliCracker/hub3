@@ -53,16 +53,17 @@ async function fetchHtml(url, referer = "", cookie = "") {
   };
 }
 
-function getPixeldrainDirectUrl(rawHref) {
+function getPixeldrainProxyUrl(rawHref) {
   try {
-    const parsed = new URL(rawHref);
-    const uMatch = parsed.pathname.match(/\/u\/([A-Za-z0-9]+)/);
-    const apiMatch = parsed.pathname.match(/\/api\/file\/([A-Za-z0-9]+)/);
+    const cleanedHref = rawHref.replace(/([^:]\/)\/+/g, "$1");
+    const parsed = new URL(cleanedHref);
+    const uMatch = parsed.pathname.match(/\/u\/([A-Za-z0-9_-]+)/);
+    const apiMatch = parsed.pathname.match(/\/api\/file\/([A-Za-z0-9_-]+)/);
     const queryId = parsed.searchParams.get("id");
     const fileId = (uMatch && uMatch[1]) || (apiMatch && apiMatch[1]) || queryId;
 
-    if (fileId && fileId.length >= 7 && fileId.toLowerCase() !== "negn6f") {
-      return `https://cdn.pixeldrain.com/api/file/${fileId}`;
+    if (fileId && fileId.toLowerCase() !== "negn6f") {
+      return `https://cdn.pixeldrain.eu.cc/${fileId}`;
     }
   } catch (_) {}
 
@@ -82,9 +83,9 @@ function parseDirectServers(html) {
     let item = null;
 
     if (href.includes("pixeldrain")) {
-      const directUrl = getPixeldrainDirectUrl(href);
-      if (directUrl) {
-        item = { label: "PixelDrain", url: directUrl };
+      const proxyUrl = getPixeldrainProxyUrl(href);
+      if (proxyUrl) {
+        item = { label: "PixelDrain", url: proxyUrl };
       }
     } else if (
       href.includes("r2.dev") ||
