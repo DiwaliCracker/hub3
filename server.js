@@ -20,6 +20,13 @@ const DEFAULT_HEADERS = {
   "Accept-Language": "en-US,en;q=0.9"
 };
 
+const FUCKINGFAST_MIRRORS = [
+  "https://fuckingfast.net",
+  "https://bzzhr.co",
+  "https://bzzhr.to",
+  "https://buzzheavier.com"
+];
+
 function extractCookies(response) {
   const rawCookies =
     typeof response.headers.getSetCookie === "function"
@@ -114,6 +121,16 @@ function parseFuckingFastServers(html, baseUrl = "https://fuckingfast.net") {
     }
   });
 
+  $("a[href]").each((_, el) => {
+    const href = ($(el).attr("href") || "").trim();
+    if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+    if (/\/(download|preview)(\?|$)/i.test(href) || /download/i.test(href)) {
+      const isMainDownload =
+        /\/download\?/i.test(href) && !/alt=true/i.test(href);
+      pushUrl(href, isMainDownload);
+    }
+  });
+
   const regexMatches = html.match(
     /(?:\\?\/[A-Za-z0-9_-]+(?:\\?\/(?:download|preview)\?[^"'\\\s<>)]+))/gi
   );
@@ -129,6 +146,52 @@ function parseFuckingFastServers(html, baseUrl = "https://fuckingfast.net") {
     label: `Link ${index + 1}`,
     url
   }));
+}
+
+async function fetchFuckingFastWithMirrors(parsedTarget) {
+  const suffix = `${parsedTarget.pathname}${parsedTarget.search}`;
+  const orderedOrigins = [
+    parsedTarget.origin,
+    ...FUCKINGFAST_MIRRORS.filter((m) => m !== parsedTarget.origin)
+  ];
+
+  let lastResult = null;
+  let lastHost = parsedTarget.hostname;
+
+  for (const origin of orderedOrigins) {
+    const candidateUrl = `${origin}${suffix}`;
+    let page = await fetchHtml(candidateUrl, `${origin}/`);
+
+    if (!page.ok && page.status === 403) {
+      const retryRes = await fetch(candidateUrl, {
+        headers: {
+          "User-Agent": DEFAULT_HEADERS["User-Agent"],
+          Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          Referer: candidateUrl
+        },
+        redirect: "follow"
+      });
+      page = {
+        ok: retryRes.ok,
+        status: retryRes.status,
+        html: await retryRes.text(),
+        finalUrl: retryRes.url || candidateUrl,
+        cookie: extractCookies(retryRes)
+      };
+    }
+
+    lastResult = page;
+    try {
+      lastHost = new URL(page.finalUrl || candidateUrl).hostname;
+    } catch (_) {}
+
+    if (page.ok) {
+      return { page, usedUrl: candidateUrl, usedHost: lastHost };
+    }
+  }
+
+  return { page: lastResult, usedUrl: parsedTarget.toString(), usedHost: lastHost };
 }
 
 function extractGoogleUserContentUrl(rawUrl) {
@@ -372,35 +435,22 @@ app.get("/", async (req, res) => {
       parsedTarget = new URL(targetUrl);
     } catch (_) {}
 
-    if (parsedTarget && /(^|\.)fuckingfast\.net$/i.test(parsedTarget.hostname)) {
-      const ffUrl = parsedTarget.toString();
-      let ffPage = await fetchHtml(ffUrl, `${parsedTarget.origin}/`);
+    const isFuckingFastHost =
+      parsedTarget &&
+      /(^|\.)(fuckingfast\.net|bzzhr\.co|bzzhr\.to|buzzheavier\.com)$/i.test(
+        parsedTarget.hostname
+      );
 
-      // Retry once with a minimal Accept header in case WAF differs
-      if (!ffPage.ok && ffPage.status === 403) {
-        const retryRes = await fetch(ffUrl, {
-          headers: {
-            "User-Agent": DEFAULT_HEADERS["User-Agent"],
-            Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            Referer: ffUrl
-          },
-          redirect: "follow"
-        });
-        ffPage = {
-          ok: retryRes.ok,
-          status: retryRes.status,
-          html: await retryRes.text(),
-          finalUrl: retryRes.url || ffUrl,
-          cookie: extractCookies(retryRes)
-        };
-      }
+    if (isFuckingFastHost) {
+      const { page: ffPage, usedHost } = await fetchFuckingFastWithMirrors(parsedTarget);
 
-      if (!ffPage.ok) {
-        return res.status(ffPage.status === 403 ? 403 : 502).json({
+      if (!ffPage || !ffPage.ok) {
+        const status = ffPage ? ffPage.status : 502;
+        return res.status(status === 403 ? 403 : 502).json({
           success: false,
-          error: `FuckingFast page HTTP ${ffPage.status}`,
-          blockedByHost: ffPage.status === 403
+          error: `FuckingFast/mirror page HTTP ${status}`,
+          blockedByHost: status === 403,
+          triedMirrors: FUCKINGFAST_MIRRORS
         });
       }
 
@@ -408,11 +458,11 @@ app.get("/", async (req, res) => {
       if (!servers.length) {
         return res.status(404).json({
           success: false,
-          error: "No FuckingFast download links found"
+          error: `No download links found on ${usedHost}`
         });
       }
 
-      return res.json({ success: true, servers });
+      return res.json({ success: true, sourceHost: usedHost, servers });
     }
 
     if (/^https:\/\/vifix\.site\/hubcloud\/([a-z0-9]+)$/i.test(targetUrl)) {
