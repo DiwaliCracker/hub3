@@ -373,11 +373,34 @@ app.get("/", async (req, res) => {
     } catch (_) {}
 
     if (parsedTarget && /(^|\.)fuckingfast\.net$/i.test(parsedTarget.hostname)) {
-      const ffPage = await fetchHtml(parsedTarget.toString());
+      const ffUrl = parsedTarget.toString();
+      let ffPage = await fetchHtml(ffUrl, `${parsedTarget.origin}/`);
+
+      // Retry once with a minimal Accept header in case WAF differs
+      if (!ffPage.ok && ffPage.status === 403) {
+        const retryRes = await fetch(ffUrl, {
+          headers: {
+            "User-Agent": DEFAULT_HEADERS["User-Agent"],
+            Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            Referer: ffUrl
+          },
+          redirect: "follow"
+        });
+        ffPage = {
+          ok: retryRes.ok,
+          status: retryRes.status,
+          html: await retryRes.text(),
+          finalUrl: retryRes.url || ffUrl,
+          cookie: extractCookies(retryRes)
+        };
+      }
+
       if (!ffPage.ok) {
-        return res.status(502).json({
+        return res.status(ffPage.status === 403 ? 403 : 502).json({
           success: false,
-          error: `FuckingFast page HTTP ${ffPage.status}`
+          error: `FuckingFast page HTTP ${ffPage.status}`,
+          blockedByHost: ffPage.status === 403
         });
       }
 
