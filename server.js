@@ -53,6 +53,84 @@ async function fetchHtml(url, referer = "", cookie = "") {
   };
 }
 
+function normalizeFuckingFastUrl(rawPath, origin = "https://fuckingfast.net") {
+  if (!rawPath) return null;
+
+  const cleaned = rawPath
+    .trim()
+    .replace(/\\+/g, "/")
+    .replace(/&amp;/g, "&")
+    .replace(/\/{2,}/g, "/");
+
+  if (!cleaned) return null;
+
+  if (/^https?:\/\//i.test(cleaned)) {
+    return cleaned.replace(/([^:]\/)\/+/g, "$1");
+  }
+
+  const withLeadingSlash = cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  return `${origin}${withLeadingSlash}`;
+}
+
+function parseFuckingFastServers(html, baseUrl = "https://fuckingfast.net") {
+  const $ = cheerio.load(html);
+  const origin = (() => {
+    try {
+      return new URL(baseUrl).origin;
+    } catch (_) {
+      return "https://fuckingfast.net";
+    }
+  })();
+
+  const rawUrls = [];
+  const seen = new Set();
+
+  const pushUrl = (candidate, prioritizeFront = false) => {
+    const normalized = normalizeFuckingFastUrl(candidate, origin);
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    if (prioritizeFront) {
+      rawUrls.unshift(normalized);
+    } else {
+      rawUrls.push(normalized);
+    }
+  };
+
+  $("[hx-get]").each((_, el) => {
+    const hxGet = ($(el).attr("hx-get") || "").trim();
+    if (!hxGet) return;
+    const isMainDownload =
+      /\/download\?/i.test(hxGet) && !/alt=true/i.test(hxGet);
+    pushUrl(hxGet, isMainDownload);
+  });
+
+  $("[onclick]").each((_, el) => {
+    const onclick = $(el).attr("onclick") || "";
+    const match = onclick.match(/copyDownloadLink\s*\(\s*['"]([^'"]+)['"]\s*\)/i);
+    if (match && match[1]) {
+      const isMainDownload =
+        /\/download\?/i.test(match[1]) && !/alt=true/i.test(match[1]);
+      pushUrl(match[1], isMainDownload);
+    }
+  });
+
+  const regexMatches = html.match(
+    /(?:\\?\/[A-Za-z0-9_-]+(?:\\?\/(?:download|preview)\?[^"'\\\s<>)]+))/gi
+  );
+  if (regexMatches) {
+    for (const match of regexMatches) {
+      const isMainDownload =
+        /\/download\?/i.test(match) && !/alt=true/i.test(match);
+      pushUrl(match, isMainDownload);
+    }
+  }
+
+  return rawUrls.map((url, index) => ({
+    label: `Link ${index + 1}`,
+    url
+  }));
+}
+
 function extractGoogleUserContentUrl(rawUrl) {
   if (!rawUrl) return null;
 
@@ -254,11 +332,11 @@ async function parseDirectServers(html, pageUrl = "", cookie = "") {
     } else if (href.includes("pixel.hubcloud") || href.includes("dl.php")) {
       const resolvedGoogleUrl = await resolveRedirectGoogleUrl(href, pageUrl, cookie);
       if (resolvedGoogleUrl) {
-        item = { label: "No Seek", url: resolvedGoogleUrl };
+        item = { label: `Link ${linkCounter++}`, url: resolvedGoogleUrl };
       }
     } else if (href.includes("googleusercontent.com")) {
       const cleanGoogleUrl = extractGoogleUserContentUrl(href) || href;
-      item = { label: "No Seek", url: cleanGoogleUrl };
+      item = { label: `Link ${linkCounter++}`, url: cleanGoogleUrl };
     } else if (
       href.includes("r2.dev") ||
       href.includes("cloudflarestorage.com") ||
@@ -289,6 +367,31 @@ app.get("/", async (req, res) => {
   }
 
   try {
+    let parsedTarget = null;
+    try {
+      parsedTarget = new URL(targetUrl);
+    } catch (_) {}
+
+    if (parsedTarget && /(^|\.)fuckingfast\.net$/i.test(parsedTarget.hostname)) {
+      const ffPage = await fetchHtml(parsedTarget.toString());
+      if (!ffPage.ok) {
+        return res.status(502).json({
+          success: false,
+          error: `FuckingFast page HTTP ${ffPage.status}`
+        });
+      }
+
+      const servers = parseFuckingFastServers(ffPage.html, ffPage.finalUrl);
+      if (!servers.length) {
+        return res.status(404).json({
+          success: false,
+          error: "No FuckingFast download links found"
+        });
+      }
+
+      return res.json({ success: true, servers });
+    }
+
     if (/^https:\/\/vifix\.site\/hubcloud\/([a-z0-9]+)$/i.test(targetUrl)) {
       const id = targetUrl.split("/").pop();
       targetUrl = `https://hubcloud.one/drive/${id}`;
